@@ -1,54 +1,62 @@
 from __future__ import annotations
 
-from pathlib import Path
+import hashlib
+from datetime import datetime
 
 import streamlit as st
 
-from calculation import calculate_workbook, output_excel
+from calculation import (
+    RULE_VERSION,
+    build_input_workbook,
+    calculate_workbook,
+    output_excel,
+    verify_output_workbook,
+)
 
 
-st.set_page_config(page_title="2026年人均净执行合同额", page_icon="N", layout="wide")
-
+st.set_page_config(page_title="2026年人均净执行合同额", page_icon="📊", layout="wide")
 st.title("2026年人均净执行合同额")
-st.caption("上传一份含三张 input 工作表的 Excel，生成公司及六大业务单元的人均净执行合同额。")
+st.caption(f"规则版本：{RULE_VERSION}｜上传三张表后生成公司、部门结果和可审计 Excel。")
 
-with st.expander("输入要求与计算规则", expanded=True):
+with st.expander("输入要求与关键审计规则", expanded=True):
     st.markdown(
         """
-        **上传文件必须包含以下三张工作表：**
-
-        - `input_实施进度表`
-        - `input_26年新签项目`
-        - `input_人员关系表`
-
-        字段可以调整列位置，但字段名称需保留。项目按 `项目编号` 合并；不再需要上传外委更新金额表。
-
-        **核心口径：**
-
-        - 仅统计华东事业部、华中业务部、华北业务部、东北业务部、西部业务部、直属业务部。联合项目全额归入其中第一个出现的业务单元；仅归属其他团队的项目不计入结果。
-        - 项目同时存在于两张项目表时，日期、归属、人员、服务采购金额等信息优先取新签项目；合同金额基数优先级为：实施进度表中标金额、26年新签项目收入合同金额、实施进度表预估项目金额。
-        - 新签项目缺少执行开始日期或验收日期时，不进入净合同额计算；仅保留在异常检查表中。
-        - 服务采购金额优先取新签项目的服务采购上报金额；该金额为空或为 0 时，回退为实施进度表服务采购比例乘以净额取数基数；均无时按 0 处理。项目 `25338` 的多条新签记录会合并服务采购金额。
-        - 26 年净执行合同额 = （净额取数基数 - 最终采信服务采购金额）x max(0, 26/12/31预计进度 - 26/1/1进度)。
-        - 有效执行人数采用关系表的 `人员3/所属区域3`；也兼容 `人员/所属区域` 字段。
+        - 请分别上传实施进度表、26年新签项目表、人员关系表；每份文件可只有一张工作表，也可使用对应的 `input_` 工作表名称。
+        - 同编号项目先归并去重：日期、归属、人员和上报比例优先采信新签表；合同额基数优先级为实施表中标/合同金额、新签收入合同金额、实施表预估项目金额。
+        - 有新签记录时，外委按新签上报比例计算；上报比例为空或为 0 时，按 0% 采信，不回退实施表比例。仅实施表独立项目使用实施表服务采购比例。
+        - `25338` 的新签多行按收入合同金额加权归并上报比例后，与实施表单项目合并。
+        - 导出前会强制检查工作表、公司/部门公式、项目明细公式和审计控制公式；任一检查失败不会提供下载。
         """
     )
 
-uploaded = st.file_uploader(
-    "上传 Excel 输入文件",
-    type=["xlsx", "xls"],
-    help="文件仅在当前运行会话内处理，不会由本应用长期保存。",
-)
+left, middle, right = st.columns(3)
+implementation_upload = left.file_uploader("1. 实施进度表", type=["xlsx"], key="implementation")
+new_signed_upload = middle.file_uploader("2. 26年新签项目表", type=["xlsx"], key="new_signed")
+people_upload = right.file_uploader("3. 人员关系表", type=["xlsx"], key="people")
 
-if uploaded is not None:
-    if st.button("开始计算", type="primary"):
-        try:
-            with st.spinner("正在合并项目、计算净执行合同额并生成结果..."):
-                result = calculate_workbook(uploaded.getvalue())
-            st.session_state["result"] = result
-            st.session_state["file_name"] = uploaded.name
-        except Exception as error:
-            st.error(str(error))
+uploads_ready = all([implementation_upload, new_signed_upload, people_upload])
+if st.button("开始计算并执行审计", type="primary", disabled=not uploads_ready):
+    try:
+        with st.spinner("正在归并项目、生成公式并执行审计检查……"):
+            input_bytes = build_input_workbook(
+                implementation_upload.getvalue(),
+                new_signed_upload.getvalue(),
+                people_upload.getvalue(),
+            )
+            result = calculate_workbook(input_bytes)
+            output_bytes = output_excel(result)
+            export_audit = verify_output_workbook(output_bytes, result)
+            source_hash = hashlib.sha256(
+                implementation_upload.getvalue() + new_signed_upload.getvalue() + people_upload.getvalue()
+            ).hexdigest()
+        st.session_state["result"] = result
+        st.session_state["output_bytes"] = output_bytes
+        st.session_state["export_audit"] = export_audit
+        st.session_state["source_hash"] = source_hash
+        st.session_state["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception as error:
+        st.session_state.pop("result", None)
+        st.error(f"未生成下载文件：{error}")
 
 result = st.session_state.get("result")
 if result is not None:
@@ -60,28 +68,26 @@ if result is not None:
     cards[3].metric("纳入口径项目数", f"{int(summary['项目数'])} 个")
 
     st.subheader("业务单元层面")
-    display_columns = ["部门", "26年净执行合同额", "有效执行人数", "人均净执行合同额", "项目数"]
-    display = result.departments.reindex(columns=display_columns)
     st.dataframe(
-        display.style.format(
-            {"26年净执行合同额": "{:,.2f}", "人均净执行合同额": "{:,.2f}"}
-        ),
+        result.departments.style.format({"26年净执行合同额": "{:,.2f}", "人均净执行合同额": "{:,.2f}"}),
         use_container_width=True,
         hide_index=True,
     )
 
-    left, right = st.columns(2)
-    left.metric("合并后的项目编号", f"{len(result.merged)} 个")
-    right.metric("异常检查记录", f"{len(result.exceptions)} 条")
+    st.subheader("上线审计")
+    audit_left, audit_middle, audit_right = st.columns(3)
+    audit_left.success("导出结构与公式检查：通过")
+    audit_middle.metric("公式明细行数", st.session_state["export_audit"]["formula_rows"])
+    audit_right.metric("输入指纹", st.session_state["source_hash"][:16])
+    st.caption(f"生成时间：{st.session_state['generated_at']}；相同三张输入表将使用同一规则版本和归并逻辑。")
 
     if not result.exceptions.empty:
-        with st.expander("查看异常检查"):
+        with st.expander(f"异常检查（{len(result.exceptions)} 条）"):
             st.dataframe(result.exceptions, use_container_width=True, hide_index=True)
 
-    base_name = Path(st.session_state.get("file_name", "结果.xlsx")).stem
     st.download_button(
-        "下载结果 Excel",
-        data=output_excel(result),
-        file_name=f"26年人均净合同额表_{base_name}_计算结果.xlsx",
+        "下载已审计结果 Excel",
+        data=st.session_state["output_bytes"],
+        file_name=f"26年人均净合同额表_{RULE_VERSION}_计算结果.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
