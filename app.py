@@ -56,7 +56,7 @@ if result is not None:
     cards = st.columns(4)
     cards[0].metric("公司26年净执行合同额", f"{summary['公司26年净执行合同额']:,.2f} 元")
     cards[1].metric("有效执行人数", f"{int(summary['有效执行人数'])} 人")
-    cards[2].metric("公司人均净执行合同额", f"{summary['公司人均净执行合同额']:,.2f} 元/人")
+    cards[2].metric("公司人均净执行合同额", f"{summary['公司人均净合同额']:,.2f} 元/人")
     cards[3].metric("纳入口径项目数", f"{int(summary['项目数'])} 个")
 
     st.subheader("业务单元层面")
