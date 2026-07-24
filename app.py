@@ -7,7 +7,6 @@ import streamlit as st
 
 from calculation import (
     RULE_VERSION,
-    build_input_workbook,
     calculate_workbook,
     output_excel,
     verify_output_workbook,
@@ -21,7 +20,7 @@ st.caption(f"规则版本：{RULE_VERSION}｜上传三张表后生成公司、�
 with st.expander("输入要求与关键审计规则", expanded=True):
     st.markdown(
         """
-        - 请分别上传实施进度表、26年新签项目表、人员关系表；每份文件可只有一张工作表，也可使用对应的 `input_` 工作表名称。
+        - 请上传一个 `.xlsx` 文件，且必须包含 `input_实施进度表`、`input_26年新签项目`、`input_人员关系表` 三张工作表。
         - 同编号项目先归并去重：日期、归属、人员和上报比例优先采信新签表；合同额基数优先级为实施表中标/合同金额、新签收入合同金额、实施表预估项目金额。
         - 有新签记录时，外委按新签上报比例计算；上报比例为空或为 0 时，按 0% 采信，不回退实施表比例。仅实施表独立项目使用实施表服务采购比例。
         - `25338` 的新签多行按收入合同金额加权归并上报比例后，与实施表单项目合并。
@@ -29,26 +28,16 @@ with st.expander("输入要求与关键审计规则", expanded=True):
         """
     )
 
-left, middle, right = st.columns(3)
-implementation_upload = left.file_uploader("1. 实施进度表", type=["xlsx"], key="implementation")
-new_signed_upload = middle.file_uploader("2. 26年新签项目表", type=["xlsx"], key="new_signed")
-people_upload = right.file_uploader("3. 人员关系表", type=["xlsx"], key="people")
+uploaded = st.file_uploader("上传含三张 input 工作表的 Excel 文件", type=["xlsx"], key="input_workbook")
 
-uploads_ready = all([implementation_upload, new_signed_upload, people_upload])
-if st.button("开始计算并执行审计", type="primary", disabled=not uploads_ready):
+if st.button("开始计算并执行审计", type="primary", disabled=uploaded is None):
     try:
         with st.spinner("正在归并项目、生成公式并执行审计检查……"):
-            input_bytes = build_input_workbook(
-                implementation_upload.getvalue(),
-                new_signed_upload.getvalue(),
-                people_upload.getvalue(),
-            )
+            input_bytes = uploaded.getvalue()
             result = calculate_workbook(input_bytes)
             output_bytes = output_excel(result)
             export_audit = verify_output_workbook(output_bytes, result)
-            source_hash = hashlib.sha256(
-                implementation_upload.getvalue() + new_signed_upload.getvalue() + people_upload.getvalue()
-            ).hexdigest()
+            source_hash = hashlib.sha256(input_bytes).hexdigest()
         st.session_state["result"] = result
         st.session_state["output_bytes"] = output_bytes
         st.session_state["export_audit"] = export_audit
